@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1000" height="1000">
+  <defs>
+    <linearGradient id="num" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#CDEFFF"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#3DDBFF" stop-opacity="0.38"/>
+      <stop offset="0.6" stop-color="#3DDBFF" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#3DDBFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bg" cx="0.5" cy="0.46" r="0.72">
+      <stop offset="0" stop-color="#12306B"/>
+      <stop offset="0.55" stop-color="#0A1631"/>
+      <stop offset="1" stop-color="#060A14"/>
+    </radialGradient>
+  </defs>
+  <g id="mark">
+    <circle cx="500" cy="515" r="360" fill="url(#glow)"/>
+    <path d="M200,795 C290,985 815,935 808,335" fill="none"
+          stroke="#3DDBFF" stroke-width="28" stroke-linecap="round" stroke-dasharray="36 26"/>
+    <path d="M807.6,301.0 L843.8,365.5 L772.9,366.4 Z" fill="#3DDBFF" stroke="#3DDBFF" stroke-width="10" stroke-linejoin="round"/>
+    <path d="M437.8,240.0 L527.8,240.0 L434.2,760.0 L344.2,760.0 L417.6,352.0 L330.2,410.0 L346.4,320.0 Z M642.8,240.0 L732.8,240.0 L639.2,760.0 L549.2,760.0 L622.6,352.0 L535.2,410.0 L551.4,320.0 Z" fill="url(#num)"/>
+    <circle cx="810" cy="226" r="40" fill="#FFFFFF"/>
+    <circle cx="810" cy="226" r="40" fill="none" stroke="#0A1631" stroke-opacity="0.35" stroke-width="5"/>
+  </g>
+</svg>
