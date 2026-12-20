@@ -258,6 +258,10 @@ def build_replay(sp):
     holds = [(h, d, r) for h, d, r in sp["board_holds"]] + [
         (round(goal_t + 0.08, 3), 0.5, 0.0), (w.jump, 1.0, 0.0), (w.scene(sp["t_stop"]), 0.9, 0.08),
         (w.scene(sp["t_ins"]), 3.0, 0.0), (fin, 3.6, 0.0)]
+    if sp.get("orbit"):                                         # bullet time: frozen moment, camera orbits the 11
+        holds.append((w.scene(sp["orbit"]["t"]), sp["orbit"]["dur"], 0.0))
+    if sp.get("drone"):                                         # drone flight first, then into the 11's eyes
+        holds.append((w.scene(sp["drone"]["t_end"]), sp["drone"].get("wipe", 0.8), 0.0))
     play = Play(
         name=sp["name"], kicker=base.kicker, title=base.title, intro_kicker=base.intro_kicker,
         intro_title=base.intro_title, intro_jp=base.intro_jp, view=base.view, steps=steps,
@@ -464,15 +468,71 @@ def build(sp):
         return show().finale(before, p, t_out)
 
     fast = [(Wp.scene(a), Wp.scene(b)) for a, b in sp.get("fast", [])]
-    vid = PP.PovVideo(play, lambda t: ball(Wp(t)), [(0.0, PP.BOARD), (J, seg)],
-                      [dict(th=J, kind="zoom", l1="POV", l2="THE 11"),
-                       dict(th=T_INS, kind="custom", fn=insert_fn),
-                       dict(th=FIN, kind="custom", fn=finale_fn)],
+    trans = [dict(th=J, kind="zoom", l1="POV", l2="THE 11"), dict(th=T_INS, kind="custom", fn=insert_fn),
+             dict(th=FIN, kind="custom", fn=finale_fn)]
+    segs = [(0.0, PP.BOARD), (J, seg)]
+    dr = sp.get("drone")
+    drone_seg = None
+    if dr:
+        nobody_d = object()
+
+        def drone_cam(t, t_out, env):
+            t = Wp(t)
+            b = ball(t)
+            fx = lerp(b[0], 34.0, dr.get("centre", 0.35))
+            pos = (fx, b[1] + dr.get("back", 17.0), dr.get("height", 22.0))
+            yaw, pitch = look_angles(pos, (lerp(b[0], 34.0, 0.2), b[1] - dr.get("ahead", 10.0), 0.0))
+            return V.Cam.angles(pos, yaw, pitch, dr.get("fov", 62.0))
+
+        def drone_air(ctx, cam_, t, k):
+            if dr.get("air"):
+                dr["air"](ctx, cam_, Wp(t), k)
+        drone_seg = PP.Seg(nobody_d, dr.get("tag", "DRONE CAM"), drone_cam, None, drone_air)
+        T_DR = Wp.scene(dr["t_end"])
+        segs = [(0.0, PP.BOARD), (J, drone_seg), (T_DR, seg)]
+        def board_to_drone(v, tau, t_out, p):
+            sa, sb = v.scene(PP.BOARD, tau, t_out), v.scene(drone_seg, tau, t_out)
+            CLOCK[0] = t_out
+            return V.wipe_transition(sa, sb, p, dr.get("l1", "DRONE"), dr.get("l2"))
+        trans[0] = dict(th=J, kind="custom", fn=board_to_drone, mark_y=1508)
+        trans.append(dict(th=T_DR, kind="wipe", l1="POV", l2="THE 11"))
+    orb = sp.get("orbit")
+    if orb:
+        T_ORB = Wp.scene(orb["t"])
+        nobody = object()
+
+        def orbit_seg(p):
+            sx, sy = star.pos(orb["t"])
+            u = ease_io(p)
+            ang = math.radians(lerp(orb["a0"], orb["a1"], u))
+            rad = orb.get("radius", 6.0) * (1 - 0.12 * math.sin(math.pi * u))
+            cpos = (sx + rad * math.sin(ang), sy - rad * math.cos(ang), orb.get("height", 2.2))
+            yaw, pitch = look_angles(cpos, (sx, sy, orb.get("look_z", 1.0)))
+            oc = V.Cam.angles(cpos, yaw, pitch, orb.get("fov", 52.0))
+
+            def og(ctx, cam_, t, k):
+                if orb.get("ground"):
+                    orb["ground"](ctx, cam_, orb["t"], k)
+            return PP.Seg(nobody, None, lambda t, t_out_, env: oc, og)
+
+        def orbit_fn(v, tau, t_out, p):
+            surf = V.render_pov(v, orbit_seg(p), T_ORB, t_out)
+            ctx = PP.context(surf)
+            a = fade(p, 0.0, 0.08, 0.9, 1.0)
+            V.outlined_text(ctx, orb.get("label", "BULLET TIME"), W / 2, 1390, "black", 64, WHITE, a, spacing=4)
+            V.outlined_text(ctx, orb.get("sub", ""), W / 2, 1450, "semi", 32, CYAN, a)
+            return surf
+        trans.append(dict(th=T_ORB, kind="custom", fn=orbit_fn, mark_y=1508))
+    vid = PP.PovVideo(play, lambda t: ball(Wp(t)), segs, trans,
                       stops=[STOP], poses=poses, goal_t=Wp.scene(goal_t), fast=fast)
     vid.goal_text = False
     vid.show, vid.vision, vid.rect = show, vision, RECT
     hk = sp.get("hook")
-    if hk:
+    if hk and "drone_t" in hk and drone_seg is not None:
+        vid.hook = dict(seg=drone_seg, t=Wp.scene(hk["drone_t"]), lines=hk["lines"])
+    elif hk and "orbit_p" in hk:
+        vid.hook = dict(seg=orbit_seg(hk["orbit_p"]), t=T_ORB, lines=hk["lines"])
+    elif hk:
         vid.hook = dict(seg=seg, t=Wp.scene(hk["t"]), lines=hk["lines"])
     return vid
 
