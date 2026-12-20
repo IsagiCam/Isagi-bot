@@ -10,6 +10,7 @@ import gen_plays as G
 import tactics as T
 from gen_plays import AMBER, BLUE_L, RED_L, Z0, BallPath, look_angles, register
 from plays_kette import roll
+from tactics import lerp2
 from tactics import (CYAN, MARGIN, MUTED, W, WHITE, P, Track, draw_text, ease_in, ease_io, ease_out, ease_out_back,
                      fade, lerp, prog, pulse, sprint)
 
@@ -536,6 +537,420 @@ def six_second_counter():
             G.V.ground_path(ctx, cam, [SHOT_FROM, FAR[:2]], 0.12, (*CYAN, 0.95), dash=(0.7, 0.45), flat=False,
                             min_px=4),
             G.V.ground_ring(ctx, cam, (31.8, 0.6), 0.9, 0.07, (*CYAN, 0.95), flat=False)),
+    )
+    return sp
+
+
+
+# ====================================================================== 4  BEAT THE PRESS (Friday)
+import numpy as np                                               # noqa: E402
+
+_HX = np.arange(0.0, 68.0, 0.5) + 0.25
+_HY = np.arange(0.0, 105.0, 0.5) + 0.25
+_GX, _GY = np.meshgrid(_HX, _HY)
+
+
+def heatmap(ctx, opps, a, focus=(38.0, 62.5), spread=(17.0, 10.0)):
+    """New look: heatmap of the free space - the further from every opponent, the hotter (cyan -> white)."""
+    if a <= 0:
+        return
+    d2 = np.full(_GX.shape, 1e9)
+    for ox, oy in opps:
+        d2 = np.minimum(d2, (_GX - ox) ** 2 + (_GY - oy) ** 2)
+    v = np.clip((np.sqrt(d2) - 5.5) / 7.5, 0.0, 1.0)
+    v = v * v * (3 - 2 * v)
+    v *= np.exp(-((_GY - focus[1]) / spread[1]) ** 2)                         # between the lines counts most
+    v *= np.exp(-((_GX - focus[0]) / spread[0]) ** 2)
+    v = np.clip(v * 1.25, 0.0, 1.0)
+    al = 0.6 * a * v ** 1.1
+    hot = v ** 3
+    h, w = v.shape
+    arr = np.empty((h, w, 4), np.uint8)
+    arr[..., 0] = (255 * al).astype(np.uint8)                                  # B (premultiplied)
+    arr[..., 1] = (255 * al * (0.85 + 0.15 * hot)).astype(np.uint8)           # G
+    arr[..., 2] = (255 * al * 0.85 * hot).astype(np.uint8)                    # R
+    arr[..., 3] = (255 * al).astype(np.uint8)
+    surf = cairo.ImageSurface.create_for_data(arr, cairo.FORMAT_ARGB32, w, h,
+                                              cairo.ImageSurface.format_stride_for_width(cairo.FORMAT_ARGB32, w))
+    x0, y0 = P(0.0, 0.0)
+    ctx.save()
+    ctx.translate(x0, y0)
+    ctx.scale(T.S * 0.5, T.S * 0.5)
+    ctx.set_source_surface(surf, 0, 0)
+    ctx.get_source().set_filter(cairo.FILTER_BILINEAR)
+    ctx.paint()
+    ctx.restore()
+    surf.finish()
+
+
+def laser(ctx, a, b, rgb, alpha, width=3.0, scan=True):
+    """Pass line drawn as a laser: glow, bright core, a light pulse running along it."""
+    if alpha <= 0:
+        return
+    pa, pb = P(*a), P(*b)
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    for w_, a_ in ((width * 6, 0.10), (width * 3, 0.24), (width, 1.0)):
+        ctx.move_to(*pa)
+        ctx.line_to(*pb)
+        ctx.set_line_width(w_)
+        ctx.set_source_rgba(*rgb, a_ * alpha)
+        ctx.stroke()
+    ctx.move_to(*pa)
+    ctx.line_to(*pb)
+    ctx.set_line_width(max(1.0, width * 0.35))
+    ctx.set_source_rgba(1, 1, 1, 0.85 * alpha)
+    ctx.stroke()
+    if scan:
+        u = (T.CLOCK[0] * 1.3) % 1.0
+        x, y = pa[0] + (pb[0] - pa[0]) * u, pa[1] + (pb[1] - pa[1]) * u
+        g = cairo.RadialGradient(x, y, 0, x, y, width * 7)
+        g.add_color_stop_rgba(0, 1, 1, 1, 0.95 * alpha)
+        g.add_color_stop_rgba(0.35, *rgb, 0.6 * alpha)
+        g.add_color_stop_rgba(1, *rgb, 0.0)
+        ctx.arc(x, y, width * 7, 0, 2 * math.pi)
+        ctx.set_source(g)
+        ctx.fill()
+
+
+def cross_mark(ctx, c, alpha, rgb=RED_L, r=13.0):
+    if alpha <= 0:
+        return
+    x, y = P(*c)
+    ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+    for dx, dy in ((1, 1), (1, -1)):
+        ctx.move_to(x - r * dx, y - r * dy)
+        ctx.line_to(x + r * dx, y + r * dy)
+    ctx.set_line_width(7)
+    ctx.set_source_rgba(*T.BG, 0.8 * alpha)
+    ctx.stroke_preserve()
+    ctx.set_line_width(4)
+    ctx.set_source_rgba(*rgb, alpha)
+    ctx.stroke()
+
+
+def minimap(ctx, cam, t, tracks, ball, attackers, defenders, star_key="star", gk_key="gk", a=1.0,
+            box=(W - T.MARGIN - 168.0, 548.0, 168.0)):
+    """New look: live minimap in the POV - every player, the ball and the 11's field of view."""
+    if a <= 0:
+        return
+    x0, y0, w_ = box
+    s = w_ / 68.0
+    h_ = 105.0 * s
+    pad = 10.0
+    T.rr(ctx, x0 - pad, y0 - pad, w_ + 2 * pad, h_ + 2 * pad, 14)
+    ctx.set_source_rgba(0.02, 0.05, 0.12, 0.74 * a)
+    ctx.fill_preserve()
+    ctx.set_line_width(2)
+    ctx.set_source_rgba(*CYAN, 0.45 * a)
+    ctx.stroke()
+
+    def m(p):
+        return x0 + p[0] * s, y0 + p[1] * s
+    ctx.set_line_width(1.4)
+    ctx.set_source_rgba(1, 1, 1, 0.32 * a)
+    ctx.rectangle(x0, y0, w_, h_)
+    ctx.move_to(x0, y0 + 52.5 * s)
+    ctx.line_to(x0 + w_, y0 + 52.5 * s)
+    ctx.stroke()
+    ctx.arc(*m((34.0, 52.5)), 9.15 * s, 0, 2 * math.pi)
+    ctx.stroke()
+    for yb, sg in ((0.0, 1), (105.0, -1)):
+        ctx.rectangle(x0 + 13.85 * s, y0 + (yb if sg > 0 else yb - 16.5) * s, 40.3 * s, 16.5 * s)
+        ctx.rectangle(x0 + 24.85 * s, y0 + (yb if sg > 0 else yb - 5.5) * s, 18.3 * s, 5.5 * s)
+    ctx.stroke()
+    sp_ = tracks[star_key].pos(t)                                 # field of view
+    yaw = math.atan2(cam.F[0], -cam.F[1])
+    half = math.atan((W / 2) / cam.f)
+    c = m(sp_)
+    L = 34.0 * s
+    g = cairo.RadialGradient(c[0], c[1], 0, c[0], c[1], L)
+    g.add_color_stop_rgba(0, *CYAN, 0.42 * a)
+    g.add_color_stop_rgba(1, *CYAN, 0.0)
+    ctx.move_to(*c)
+    for k in range(13):
+        ang = yaw - half + 2 * half * k / 12
+        ctx.line_to(c[0] + L * math.sin(ang), c[1] - L * math.cos(ang))
+    ctx.close_path()
+    ctx.set_source(g)
+    ctx.save()
+    ctx.rectangle(x0, y0, w_, h_)
+    ctx.clip()
+    ctx.fill()
+    ctx.restore()
+    for k_, _n in defenders:
+        ctx.arc(*m(tracks[k_].pos(t)), 4.2, 0, 2 * math.pi)
+        ctx.set_source_rgba(*T.RED, 0.95 * a)
+        ctx.fill()
+    ctx.arc(*m(tracks[gk_key].pos(t)), 4.2, 0, 2 * math.pi)
+    ctx.set_source_rgba(*AMBER, 0.95 * a)
+    ctx.fill()
+    for k_, _n in attackers:
+        ctx.arc(*m(tracks[k_].pos(t)), 4.2, 0, 2 * math.pi)
+        ctx.set_source_rgba(*T.BLUE, a)
+        ctx.fill()
+    ctx.arc(*c, 6.5 + 1.2 * pulse(2.0), 0, 2 * math.pi)
+    ctx.set_source_rgba(*CYAN, a)
+    ctx.fill()
+    b = ball(t)
+    ctx.arc(*m(b), 3.0, 0, 2 * math.pi)
+    ctx.set_source_rgba(1, 1, 1, a)
+    ctx.fill_preserve()
+    ctx.set_line_width(1.2)
+    ctx.set_source_rgba(*T.BG, a)
+    ctx.stroke()
+    draw_text(ctx, "LIVE MAP", x0 + w_ / 2, y0 + h_ + pad + 24, "bold", 15, MUTED, 0.85 * a, align="center",
+              spacing=2.5)
+
+
+def pov_laser_trail(ctx, cam, ball, segs, t, k=1.0, rgb=CYAN, tail=0.45):
+    """The ball's flight drawn as a laser in the POV."""
+    for sg in segs:
+        if sg["kind"] != "pass":
+            continue
+        t0, t1 = sg["t"]
+        if not (t0 < t < t1 + 0.3):
+            continue
+        a = k * (1 - prog(t, t1, t1 + 0.3))
+        te = min(t, t1)
+        ts = max(t0, te - tail)
+        pts = []
+        for i in range(16):
+            q = cam.proj(ball(ts + (te - ts) * i / 15))
+            if q:
+                pts.append((q[0], q[1], i / 15))
+        if len(pts) < 2:
+            continue
+        ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+        for (xa, ya, ua), (xb, yb, ub) in zip(pts, pts[1:]):
+            f = 0.25 + 0.75 * ub
+            for w_, a_ in ((20, 0.10), (9, 0.26), (3.2, 1.0)):
+                ctx.move_to(xa, ya)
+                ctx.line_to(xb, yb)
+                ctx.set_line_width(w_ * (0.5 + 0.5 * f))
+                ctx.set_source_rgba(*rgb, a_ * a * f)
+                ctx.stroke()
+
+
+def make_out_hud(out_t):
+    """Counter top right: pressers taken out of the game by the pass."""
+    n_all = len(out_t)
+
+    def hud(ctx, t):
+        a = fade(t, 0.35, 0.6)
+        if a <= 0:
+            return
+        x1, cy = W - MARGIN, 425.0
+        times = sorted(out_t.values())
+        n = sum(1 for v in times if t >= v)
+        draw_text(ctx, "PRESSERS OUT", x1 - 250, cy - 20, "bold", 17, MUTED, 0.9 * a, spacing=2.5)
+        pop = 0.0
+        if n:
+            pop = 1 - prog(t, times[n - 1], times[n - 1] + 0.25)
+        size = 40 + 14 * pop
+        draw_text(ctx, f"{n}", x1 - 250, cy + 22, "black", size, CYAN if n else MUTED, a)
+        T.set_font(ctx, "black", size)
+        wx = T.text_width(ctx, f"{n}")
+        draw_text(ctx, f"/ {n_all}", x1 - 250 + wx + 10, cy + 22, "bold", 26, MUTED, 0.9 * a)
+        for i in range(n_all):                                   # one pip per presser
+            cx = x1 - 8 - (n_all - 1 - i) * 22
+            ctx.new_path()
+            if i < n:
+                ctx.arc(cx, cy + 6, 7, 0, 2 * math.pi)
+                ctx.set_source_rgba(*CYAN, a)
+                ctx.fill()
+            else:
+                ctx.arc(cx, cy + 6, 6, 0, 2 * math.pi)
+                ctx.set_source_rgba(*RED_L, 0.85 * a)
+                ctx.fill()
+    return hud
+
+
+@register("zom14_beat_the_press")
+def beat_the_press():
+    POCKET = (40.8, 57.8)
+    TURN_TO = (39.6, 50.8)
+    RUN_END = (37.9, 27.6)
+    CHIP_AT = (36.8, 18.8)
+    star = (Track((37.6, 65.0)).move(1.0, 2.2, POCKET, ease=ease_io)
+            .move(3.5, 4.5, TURN_TO, ease=lambda u: u)
+            .move(4.55, 6.9, RUN_END, ctrl=((36.8, 47.6), (37.0, 38.0)), ease=sprint)
+            .move(6.9, 7.9, CHIP_AT, ease=lambda u: u)
+            .move(7.95, 8.9, (36.0, 15.4), ease=ease_out))
+    GK0 = (34.3, 97.9)
+    tr = dict(
+        star=star,
+        GK1=Track((34.0, 100.6)).move(0.0, 0.4, GK0, ease=ease_out).move(1.45, 1.75, (34.6, 97.9))
+                                 .move(1.75, 2.05, (34.5, 97.4)),
+        CB4=Track((19.5, 95.0)).move(0.3, 1.5, (18.0, 94.0)),
+        CB5=Track((49.5, 95.0)).move(0.3, 0.9, (48.6, 95.9)).move(0.95, 1.25, (48.2, 96.0)),
+        RB2=Track((62.5, 83.0)).move(0.8, 2.6, (61.0, 74.0)).move(3.5, 7.5, (60.0, 52.0)),
+        LB3=Track((5.5, 83.0)).move(0.8, 2.6, (7.0, 74.0)).move(3.5, 7.5, (9.0, 54.0)),
+        D6=Track((33.0, 87.5)).move(0.4, 1.4, (33.2, 86.0)).move(3.0, 6.5, (34.0, 74.0)),
+        D8=Track((22.5, 75.0)).move(1.0, 2.0, (23.0, 72.0)).move(3.5, 7.5, (27.5, 48.0)),
+        ST9=Track((33.0, 50.0)).move(3.0, 4.6, (34.0, 48.2)).move(5.45, 8.6, (32.5, 36.0), ease=ease_io),
+        RW7=Track((57.5, 53.0)).move(3.6, 7.5, (57.0, 31.0), ease=ease_io),
+        LW17=Track((10.5, 53.0)).move(3.6, 7.5, (11.5, 30.0), ease=ease_io),
+        R9=Track((33.5, 91.5)).move(0.45, 1.2, (33.8, 90.6)).move(1.85, 2.45, (34.1, 94.2), ease=ease_in)
+                              .move(2.45, 3.2, (34.8, 93.2), ease=ease_out),
+        R11=Track((49.0, 88.0)).move(0.5, 1.25, (48.4, 92.6), ease=ease_io),
+        R7=Track((20.0, 88.0)).move(0.5, 1.5, (19.4, 90.8)),
+        R10=Track((36.0, 82.0)).move(0.4, 1.4, (35.4, 82.6)).move(3.0, 5.0, (37.0, 76.0)),
+        R8=Track((25.5, 79.0)).move(0.5, 2.0, (24.6, 77.2)).move(3.2, 5.5, (26.5, 70.0)),
+        R6=Track((40.5, 71.0)).move(1.0, 2.0, (38.8, 78.0), ease=ease_io).move(3.0, 5.0, (40.0, 67.0)),
+        R4=Track((30.5, 46.0)).move(3.0, 4.6, (31.4, 45.0)).move(5.3, 7.6, (34.6, 25.0), ease=ease_in),
+        R5=Track((41.2, 46.2)).move(3.6, 4.5, (41.6, 47.4)).move(4.75, 7.2, (40.2, 31.5), ease=ease_in)
+                               .move(7.2, 8.2, (39.6, 25.5)),
+        R3=Track((12.5, 47.0)).move(3.6, 7.5, (20.0, 34.0), ease=ease_io),
+        R2=Track((55.5, 47.0)).move(3.6, 7.5, (50.5, 35.0), ease=ease_io),
+        gk=Track((34.0, 2.6)).move(6.0, 6.9, (34.8, 4.6)).move(6.95, 7.9, (35.7, 10.2), ease=ease_in),
+    )
+    gk1, cb5, st9 = tr["GK1"], tr["CB5"], tr["ST9"]
+    A1 = G.feet(gk1, 0.4, cb5.pos(0.95))
+    B1 = G.feet(cb5, 0.95, gk1.pos(0.4))
+    A2 = G.feet(cb5, 1.25, gk1.pos(1.75))
+    B2 = G.feet(gk1, 1.75, cb5.pos(1.25))
+    A3 = G.feet(gk1, 2.05, POCKET)
+    B3 = G.feet(star, 3.45, gk1.pos(2.05), lead=0.6)
+    TOUCH = G.feet(star, 3.62, TURN_TO, lead=0.8)
+    A4 = G.feet(star, 4.5, st9.pos(4.85))
+    B4 = G.feet(st9, 4.85, star.pos(4.5))
+    A5 = G.feet(st9, 5.3, RUN_END)
+    CHIP_FROM = G.feet(star, 7.9, (34.0, 0.0), lead=0.6)
+    GOAL_PT = (33.4, 0.0, 1.55)
+    ball = BallPath([
+        dict(t=(0.0, 0.4), kind="carry", track=gk1, toward=cb5.pos(0.95)),
+        dict(t=(0.4, 0.95), kind="pass", a=A1, b=B1),
+        dict(t=(0.95, 1.25), kind="carry", track=cb5, toward=lambda t: gk1.pos(t)),
+        dict(t=(1.25, 1.75), kind="pass", a=A2, b=B2),
+        dict(t=(1.75, 2.05), kind="carry", track=gk1, toward=POCKET),
+        dict(t=(2.05, 3.45), kind="pass", a=A3, b=B3, apex=3.6, ease=roll(0.55)),
+        dict(t=(3.45, 3.62), kind="pass", a=B3, b=TOUCH, ease=lambda u: u),
+        dict(t=(3.62, 4.5), kind="carry", track=star, toward=lambda t: star.pos(t + 0.3), lead=0.8),
+        dict(t=(4.5, 4.85), kind="pass", a=A4, b=B4),
+        dict(t=(4.85, 5.3), kind="carry", track=st9, toward=RUN_END, lead=0.6),
+        dict(t=(5.3, 6.9), kind="pass", a=A5, b=G.feet(star, 6.9, CHIP_AT, lead=0.5), ease=roll(0.5)),
+        dict(t=(6.9, 7.9), kind="carry", track=star, toward=lambda t: star.pos(t + 0.3), lead=0.8),
+        dict(t=(7.9, 8.55), kind="shot", a=CHIP_FROM, b=GOAL_PT, apex=3.4, net=(33.2, -1.5, 1.1)),
+    ])
+    PRESSERS = ("R9", "R11", "R7", "R10", "R6", "R8")
+    out_t = {}
+    for k_ in PRESSERS:                                          # when the laser pass leaves each presser behind
+        t_ = 2.05
+        while t_ < 3.45 and ball(t_)[1] > tr[k_].pos(t_)[1] - 0.3:
+            t_ += 0.01
+        out_t[k_] = round(t_, 2)
+
+    def under(ctx, t):
+        hm = fade(t, 1.3, 1.55, 2.1, 2.35)
+        if hm > 0:
+            opps = [tr[k_].pos(t) for k_ in ("R9", "R11", "R7", "R10", "R8", "R6", "R4", "R5", "R3", "R2", "gk")]
+            heatmap(ctx, opps, hm)
+        bt = fade(t, 0.3, 0.45, 1.35, 1.55)                       # the keeper makes it a back three
+        if bt > 0:
+            pts = [P(*tr[k_].pos(t)) for k_ in ("CB4", "GK1", "CB5")]
+            for w_, a_ in ((16, 0.16), (4, 0.85)):
+                ctx.move_to(*pts[0])
+                for p in pts[1:]:
+                    ctx.line_to(*p)
+                ctx.set_line_width(w_)
+                ctx.set_source_rgba(*CYAN, a_ * bt)
+                if w_ == 4:
+                    ctx.set_dash([12, 9], -T.CLOCK[0] * 30)
+                ctx.stroke()
+                ctx.set_dash([])
+        op = fade(t, 1.86, 1.93, 2.05, 2.12)                      # the options, as lasers
+        if op > 0:
+            g = gk1.pos(t)
+            laser(ctx, g, tr["D6"].pos(t), RED_L, 0.8 * op, width=2.6, scan=False)
+            cross_mark(ctx, lerp2(g, tr["D6"].pos(t), 0.76), op)
+            laser(ctx, g, tr["CB4"].pos(t), WHITE, 0.45 * op, width=2.2, scan=False)
+            laser(ctx, g, star.pos(t), CYAN, op * (0.85 + 0.15 * pulse(3.0)), width=3.4)
+
+    def over(ctx, t):
+        for k_ in PRESSERS:                                      # OUT badges on the pressers the pass beat
+            u = prog(t, out_t[k_], out_t[k_] + 0.22)
+            a = u * (1 - prog(t, 4.1, 4.4))
+            if a <= 0:
+                continue
+            x, y = P(*tr[k_].pos(t))
+            sc = 0.6 + 0.4 * ease_out_back(u)
+            T.set_font(ctx, "black", 17)
+            tw = T.text_width(ctx, "OUT", 1.5)
+            bw, bh = (tw + 18) * sc, 26 * sc
+            T.rr(ctx, x - bw / 2, y - 44 - bh / 2, bw, bh, bh / 2)
+            ctx.set_source_rgba(*T.RED, 0.95 * a)
+            ctx.fill()
+            draw_text(ctx, "OUT", x, y - 44 + 6 * sc, "black", 17 * sc, WHITE, a, align="center", spacing=1.5)
+
+    sp = dict(
+        name="zom14_beat_the_press", kicker="CAM SKILLS · SPECIAL", title="BEAT THE PRESS",
+        intro_title=["BEAT", "THE PRESS"], intro_jp="突破", view=(17.0, 34.0, 593.6, 50.9),
+        cam_y=[(0.0, 51.0), (2.15, 51.0), (3.5, 33.0), (4.6, 26.0), (6.6, 6.0), (7.6, 0.5)],
+        tracks=tr, ball=ball, trail_style="laser", trail_rgb=CYAN,
+        attackers=[("GK1", "1"), ("CB4", "4"), ("CB5", "5"), ("D6", "6"), ("D8", "8"), ("ST9", "9"),
+                   ("RW7", "7"), ("LW17", "17"), ("LB3", "3"), ("RB2", "2")],
+        defenders=[("R9", "9"), ("R11", "11"), ("R7", "7"), ("R10", "10"), ("R8", "8"), ("R6", "6"),
+                   ("R4", "4"), ("R5", "5"), ("R3", "3"), ("R2", "2")],
+        steps=[(0.0, 1.0, "Step up", "The keeper joins the back line – 3 vs 2"),
+               (0.95, 2.05, "Bait", "Pass and pass back – the press jumps"),
+               (2.0, 3.5, "Laser", "The keeper's pass through the lines – 6 pressers out"),
+               (3.45, 6.95, "One-two", "Half-turn, drive, wall pass with the 9"),
+               (6.9, 9.6, "Chip", "Through on goal – over the keeper")],
+        board_holds=[(0.42, 0.6, 0.1), (1.95, 1.25, 0.1), (3.47, 0.5, 0.1)],
+        t_replay=1.8, t_stop=2.72, t_ins=2.77, tor_pos=(34, 27),
+        fast=[(2.05, 3.45)],
+        labels=[dict(text="keeper steps up", at=(36.2, 95.4), show=(0.1, 0.25, 1.0, 1.15), rgb=CYAN),
+                dict(text="3 vs 2", at=(24.0, 99.6), show=(0.3, 0.42, 1.35, 1.5), rgb=CYAN, size=30,
+                     align="right"),
+                dict(text="the press jumps", at=(31.2, 92.6), show=(1.6, 1.75, 2.15, 2.3), rgb=RED_L, align="right"),
+                dict(text="FREE SPACE", at=(44.2, 62.4), show=(1.45, 1.65, 2.15, 2.35), rgb=CYAN, size=30),
+                dict(text="half-turn", at=(43.2, 56.2), show=(3.45, 3.6, 4.25, 4.4), rgb=CYAN),
+                dict(text="one-two", at=(30.4, 50.2), show=(4.5, 4.65, 5.6, 5.75), rgb=BLUE_L, align="right"),
+                dict(text="chip!", at=(39.8, 17.4), show=(7.85, 7.95, 8.7, 8.85), size=30)],
+        runs=[dict(pts=((37.6, 65.0), (38.8, 62.0), (40.2, 59.8), POCKET), reveal=(0.85, 1.0), run=(1.0, 2.2),
+                   show=(0.85, 1.0, 2.2, 2.35)),
+              dict(pts=(TURN_TO, (36.8, 47.6), (37.0, 38.0), RUN_END), reveal=(4.4, 4.55), run=(4.55, 6.9),
+                   show=(4.4, 4.55, 6.9, 7.05))],
+        marks=[dict(a=(40.5, 71.0), b=(38.9, 77.4), show=(0.95, 1.05, 1.95, 2.05)),
+               dict(a=(33.8, 90.6), b=(34.1, 93.6), show=(1.75, 1.85, 2.3, 2.4))],
+        under=under, over=over, hud=make_out_hud(out_t),
+        kicks=[("GK1", 0.4, B1), ("CB5", 1.25, B2), ("GK1", 2.05, POCKET), ("ST9", 4.85, A4),
+               ("ST9", 5.3, RUN_END)],
+        dive=1.0,
+        hook=dict(t=3.35, lines=["1 PASS.", "6 PRESSERS OUT."]),
+        pov_sub="How Isagi beat the press",
+    )
+    ATT, DEF = sp["attackers"], sp["defenders"]
+    sp["pov"] = dict(
+        look=[(1.8, "ball", 3.0), (2.3, "ball", 2.0), (2.5, "ball", 2.0), (2.62, (33.0, 32.0, 0.0), -1.0),
+              (2.82, (33.0, 32.0, 0.0), -1.0), (3.0, "ball", 0.0), (3.4, "ball", -10.0),
+              (3.62, (38.5, 40.0, 0.0), -6.0), (4.3, "ST9", -6.0), (4.6, "ST9", -6.0),
+              (5.0, (37.6, 30.0, 0.0), -4.0), (6.5, "ball", -8.0), (6.95, "gk", -5.0), (7.75, "gk", -6.0),
+              (8.1, (33.4, 0.5, 1.5), 0.0), (8.9, (33.4, 0.5, 1.0), -2.0)],
+        fov=[(1.8, 34.0), (2.2, 36.0), (2.5, 44.0), (2.62, 64.0), (2.72, 72.0), (2.8, 64.0), (3.0, 52.0), (3.4, 56.0),
+             (6.9, 54.0), (7.9, 50.0), (8.4, 48.0)],
+        shakes=[(3.45, 8.0, 0.25), (6.9, 8.0, 0.25), (7.9, 12.0, 0.3)],
+        labels=[dict(at="R5", z=2.5, text="HIGH LINE", stop=True, out=2.95, rgb=RED_L, size=28),
+                dict(at="ST9", text="ONE-TWO", stop=True, out=2.95, size=34, spacing=4),
+                dict(at=(37.8, 34.0), z=0.9, text="SPACE", stop=True, out=2.95, rgb=CYAN, size=40)],
+        lines=[dict(a=(12.0, 46.2), b=(56.0, 46.2), stop=True, out=2.95, rgb=RED_L)],
+        zones=[dict(quad=[(34.4, 43.8), (41.4, 43.8), (41.0, 29.0), (34.8, 29.0)], stop=True, out=2.95)],
+        runs=[dict(pts=(TURN_TO, (36.8, 47.6), (37.0, 38.0), RUN_END), stop=True, out=2.95, rgb=CYAN)],
+        rings=[dict(at=RUN_END, stop=True, out=2.95)],
+        impacts=[dict(t=3.45, at=(*B3, Z0), sfx="トンッ", size=0.45, sfx_pos=(320, 1420)),
+                 dict(t=4.5, at=(*A4, Z0), size=0.35),
+                 dict(t=6.9, at=(*RUN_END, Z0), size=0.4),
+                 dict(t=7.9, at=(*CHIP_FROM, Z0), sfx="フワッ", size=0.8, sfx_pos=(640, 1280))],
+        legs=[dict(t=4.5, at=(*A4, Z0), side=1, follow=(-200, -160)),
+              dict(t=7.9, at=(*CHIP_FROM, Z0), side=1, follow=(-120, -300))],
+        highlight=["ST9", "R5"], focus=(37.9, 27.6, 0.4),
+        air=lambda ctx, cam, t, k, S1, seen: pov_laser_trail(ctx, cam, ball, ball.segs, t, k),
+        screen=lambda ctx, cam, t, t_out: minimap(ctx, cam, t, tr, ball, ATT, DEF, a=fade(t, 1.85, 2.1)),
+        vision=vision_cam((42.6, 66.0, 8.0), (37.6, 30.0, 0.0), fov=56.0, t=2.77, miss=(*RUN_END, Z0)),
+        vision_ground=lambda ctx, cam, t, k: (
+            G.V.ground_path(ctx, cam, G.bez_pts((TURN_TO, (36.8, 47.6), (37.0, 38.0), RUN_END), 0.0, 1.0, 24),
+                            0.14, (*CYAN, 0.95), dash=(0.9, 0.6), flat=False, min_px=4),
+            G.V.ground_ring(ctx, cam, RUN_END, 1.0, 0.08, (*CYAN, 0.95), flat=False)),
     )
     return sp
 
