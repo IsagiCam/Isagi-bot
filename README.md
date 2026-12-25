@@ -9,4 +9,7 @@ then rewound and replayed through the eyes of the 11.
 - `engine/` – the Python/cairo engine that draws the board, the 11's point of view and the puzzle sequence
 - `videos/` – finished videos, ready to post
 
-All figures are original stick figures. No footage, club logos or original character designs are used.
+In the tactics videos all figures are original stick figures. No footage, club logos or original character designs are used there.
+
+The files `videos/proclubs_*` are different: they are cut from the channel owner's own Twitch stream
+(EA SPORTS FC 27 Pro Clubs with FC JebiBronx) and use a self-made song.
