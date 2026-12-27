@@ -255,11 +255,13 @@ def build_replay(sp):
              for i, (a, b, ti, su) in enumerate(sp["steps"])]
     steps[-1] = (steps[-1][0], w.t_end, steps[-1][2], steps[-1][3])
     steps.append((w.t_end - 0.05, fin + 9.0, "The 11's view", sp.get("pov_sub", "How Isagi saw it – before the goal")))
-    holds = [(h, d, r) for h, d, r in sp["board_holds"]] + [
+    holds = [tuple(x) for x in sp["board_holds"]] + [
         (round(goal_t + 0.08, 3), 0.5, 0.0), (w.jump, 1.0, 0.0), (w.scene(sp["t_stop"]), 0.9, 0.08),
         (w.scene(sp["t_ins"]), 3.0, 0.0), (fin, 3.6, 0.0)]
     if sp.get("orbit"):                                         # bullet time: frozen moment, camera orbits the 11
         holds.append((w.scene(sp["orbit"]["t"]), sp["orbit"]["dur"], 0.0))
+    for h in sp.get("pov_holds", []):                           # slow motion inside the POV replay (play time -> scene)
+        holds.append((round(w.scene(h[0]), 3),) + tuple(h[1:]))
     if sp.get("drone"):                                         # drone flight first, then into the 11's eyes
         holds.append((w.scene(sp["drone"]["t_end"]), sp["drone"].get("wipe", 0.8), 0.0))
     play = Play(

@@ -1465,7 +1465,8 @@ def info(v):
     print(f"{play.name}: {play.dur_total:.2f}s total, {int(round(play.dur_total * FPS))} frames")
     for i, (t0, _, title, _) in enumerate(play.steps):
         print(f"  step {i + 1} '{title}' at {play.out_time(t0):.2f}s")
-    for th, d, r in play.holds:
+    for hh in play.holds:
+        th = hh[0]
         s, e = play.hold_window(th)
         print(f"  hold @{th}: {s:.2f}-{e:.2f}s")
     if v.goal_t:

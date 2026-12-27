@@ -156,27 +156,31 @@ def make_scene_time(holds):
 
     def scene_time(t):
         shift = 0.0
-        for th, d, r in holds:
+        for h in holds:
+            th, d, r = h[:3]
+            k = h[3] if len(h) > 3 else 0.0                  # k > 0: slow motion at speed k instead of a freeze
             a = th - r + shift
             if t < a:
                 return t - shift
             tr = 2 * r
             s = t - a
             if tr > 0 and s < tr:
-                return th - r + s - s * s / (2 * tr)
+                u = s / tr
+                return th - r + s - (1 - k) * s * u / 2
             s -= tr
             if s < d:
-                return th
+                return th + k * r + k * s
             s -= d
             if tr > 0 and s < tr:
-                return th + s * s / (2 * tr)
-            shift += d + 2 * r
+                u = s / tr
+                return th + k * r + k * d + k * s + (1 - k) * s * u / 2
+            shift += (d + 2 * r) * (1 - k)
         return t - shift
     return scene_time
 
 
 def out_duration(dur, holds):
-    return dur + sum(d + 2 * r for _, d, r in holds)
+    return dur + sum((h[1] + 2 * h[2]) * (1 - (h[3] if len(h) > 3 else 0.0)) for h in holds)
 
 
 # ------------------------------------------------------------------ text & shapes
@@ -826,11 +830,13 @@ class Play:
     def hold_window(self, th):
         """Output-time window [start, end) of the freeze-frame at scene time th."""
         shift = 0.0
-        for h, d, r in self.holds:
+        for hh in self.holds:
+            h, d, r = hh[:3]
+            k = hh[3] if len(hh) > 3 else 0.0
             if abs(h - th) < 1e-9:
                 start = INTRO + h + shift + r
                 return start, start + d
-            shift += d + 2 * r
+            shift += (d + 2 * r) * (1 - k)
         raise KeyError(th)
 
     def out_time(self, scene_t):
