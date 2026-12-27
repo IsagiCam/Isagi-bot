@@ -844,7 +844,7 @@ def throw_in_trick():
             .move(3.65, 4.4, (30.6, 6.2), ease=ease_out))
     tr = dict(
         star=star,
-        RB2=Track((68.3, 24.0)).move(1.75, 2.2, (66.4, 22.6), ease=ease_io).move(2.4, 3.4, (65.6, 21.0)),
+        RB2=Track((67.2, 24.0)).move(1.75, 2.2, (66.4, 22.6), ease=ease_io).move(2.4, 3.4, (65.6, 21.0)),
         D8=Track((62.4, 27.6)).move(1.1, 1.55, (64.6, 26.0), ease=ease_io).move(1.95, 2.8, (63.0, 25.0)),
         ST9=Track((45.5, 13.5)).move(1.5, 2.6, (39.6, 5.6), ease=ease_io),
         RW7=Track((52.0, 14.0)).move(1.6, 2.8, (45.0, 9.0), ease=ease_io),
@@ -866,7 +866,7 @@ def throw_in_trick():
         gk=Track((34.0, 1.8)).move(2.4, 3.1, (36.2, 1.6), ease=ease_io).move(3.15, 3.6, (34.2, 2.0), ease=ease_io),
     )
     rb2, d8 = tr["RB2"], tr["D8"]
-    THROW_A = (68.3, 24.0, 2.2)
+    THROW_A = (67.2, 24.0, 2.2)
     THROW_B = G.feet(d8, 1.85, (68.0, 24.0), lead=0.55)
     BACK_A = THROW_B
     BACK_B = G.feet(rb2, 2.2, d8.pos(1.9), lead=0.55)
